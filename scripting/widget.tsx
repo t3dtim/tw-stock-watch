@@ -332,7 +332,7 @@ export function analyze(hist: any[], q: any, resist: number | null, stop: number
     buy = { lvl, label: ["觀望", "留意", "可試單 1/3"][lvl], reasons, rules, atr, stopSug, stopPct: stopSug ? (stopSug / price - 1) * 100 : null }
   }
 
-  return { name: q.name, price, prev: q.prev, t: q.t, ma5, ma10, ma20, ma20Up: (ma20 || 0) >= (ma20p || 0),
+  return { name: q.name, price, prev: q.prev, t: q.t, d: q.d, ma5, ma10, ma20, ma20Up: (ma20 || 0) >= (ma20p || 0),
            rsi6: R6, rsi12: R12, estVol, vma5, bull, bear, bullScore: bull.filter(b => b[1]).length,
            sell, buy, inst: I || null }
 }
@@ -362,6 +362,18 @@ export function advice(a: any): [string, string] {
 export const sellColor = (lvl: number) => COL[SELL_COL[lvl]]
 
 // ---------- 通知 ----------
+// 只在交易日 09:00～16:30 發通知（涵蓋盤中與法人公布時段）；其他時間只更新狀態、不打擾
+function notifyWindow(now: Date) {
+  const d = now.getDay(), m = now.getHours() * 60 + now.getMinutes()
+  return d >= 1 && d <= 5 && m >= 9 * 60 && m <= 16 * 60 + 30
+}
+// 資料日期標籤：「盤中」或「12/04 收盤」
+function dataTag(a: any) {
+  const now = tpeNow()
+  if (a.d === ymd(now) && inSession(now)) return "盤中"
+  return `${String(a.d).slice(4, 6)}/${String(a.d).slice(6, 8)} 收盤`
+}
+
 async function maybeNotify(code: string, a: any) {
   if (!CFG.notify) return
   const st: any = Storage.get("fired") || {}
@@ -373,14 +385,14 @@ async function maybeNotify(code: string, a: any) {
   const sellLvl = a.sell ? a.sell.lvl : null, buyLvl = a.buy ? a.buy.lvl : null
   const sellUp = a.sell && prev.sell != null && sellLvl > prev.sell
   const buyUp = a.buy && prev.buy != null && buyLvl === 2 && prev.buy < 2
-  if (prev.verdict !== null && (newBear.length || prev.verdict !== v[0] || sellUp || buyUp)) {
+  if (prev.verdict !== null && notifyWindow(tpeNow()) && (newBear.length || prev.verdict !== v[0] || sellUp || buyUp)) {
     const parts: string[] = []
     if (sellUp) parts.push(`賣出建議：${a.sell.label}（${a.sell.reasons.join("、")}）`)
     if (buyUp) parts.push(`買進建議：${a.buy.label}（${a.buy.reasons.join("、")}）建議停損 ${f(a.buy.stopSug, 0)}`)
     if (newBear.length) parts.push("新警示：" + newBear.join("、"))
     if (!parts.length) parts.push(`判斷改變：${v[1]}（RSI6 ${f(a.rsi6, 1)} / RSI12 ${f(a.rsi12, 1)}）`)
     if (a.sell) parts.push(`損益 ${pct(a.sell.pnl)}`)
-    try { await Notification.schedule({ title: `${a.name} ${code}  ${f(a.price)}  ${advice(a)[0]}`, body: parts.join("\n") }) } catch (e) {}
+    try { await Notification.schedule({ title: `${a.name} ${code}  ${f(a.price)}  ${advice(a)[0]}（${dataTag(a)}）`, body: parts.join("\n") }) } catch (e) {}
   }
   st[code] = { day: today, verdict: v[0], bear: bearNow, sell: sellLvl, buy: buyLvl }
   Storage.set("fired", st)
