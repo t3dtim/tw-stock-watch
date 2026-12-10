@@ -46,9 +46,9 @@ def to_params(g):
     return p
 
 
-def load_universe():
+def load_universe(sub="universe"):
     bars, inst = {}, {}
-    for f in sorted(glob.glob(os.path.join(HERE, "data", "universe", "chunk_*.json"))):
+    for f in sorted(glob.glob(os.path.join(HERE, "data", sub, "chunk_*.json"))):
         r = json.load(open(f, encoding="utf-8"))
         for d, m in r["bars"].items():
             if m:

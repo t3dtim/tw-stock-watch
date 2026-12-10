@@ -27,6 +27,18 @@ DEFAULT = dict(
     tranches=3,             # 分幾次進場（1 = 一次買滿）
     sizing="budget",        # budget：每檔固定額度 capital/檔數；equity：每檔 = 淨值 × posPct
     posPct=0.10, maxPos=10,
+    # ---- 新增條件（預設關閉 = 與原規則相同）----
+    entry="pull",           # pull：拉回買點；break：帶量創 60 日新高；both：兩者皆可
+    mktMA=0,                # 大盤濾網：0050 收盤 > 0050 的 MA(mktMA) 才買（0 = 不用）
+    rsN=0,                  # 相對強度：個股近 rsN 日漲幅 > 0050（0 = 不用）
+    align=False,            # 均線多頭排列 MA5>MA10>MA20>MA60
+    volK=0.0,               # 量能確認：成交量 > 5 日均量 × volK（0 = 不用）
+    trustBuy=False,         # 投信連買 2 日以上
+    tpPct=0.0,              # 停利：收盤 ≥ 均價 ×(1+tpPct)（0 = 不用）
+    tpAll=False,            # 停利時全部賣（False = 先賣一半）
+    beAfter=0.0,            # 保本：持有期最高收盤曾 ≥ 均價 ×(1+beAfter) 後，跌破均價出清（0 = 不用）
+    timeStop=0,             # 時間停損：持有滿 N 個交易日仍虧損就出清（0 = 不用）
+    initStop=0.0,           # 進場停損：收盤 < 首次進場價 − k × ATR 出清（0 = 不用）
 )
 
 COST = dict(fee_rate=0.001425, fee_min=20, tax_rate=0.003, slippage=0.001)
@@ -132,6 +144,10 @@ class Stock:
         self.diverg = (c >= self.p20cmax) & (self.r6 < self.p20rmax)
         self.dcross = (self.r6p >= self.r12p) & (self.r6 < self.r12) & (self.r6p >= 60)
         self.cool = (self.past6max >= 80) & (self.r6 < 75)
+        self.hi60 = np.full(N, np.nan)
+        for t in range(60, N):
+            self.hi60[t] = c[t - 60:t].max()
+        self.ret = {n: c / shift(c, n) - 1 for n in (60, 120)}
         # 法人（截至當日，含當日；最近 5 筆有資料的日子）
         self.fS = np.zeros(N)
         self.tS = np.zeros(N)
@@ -192,7 +208,32 @@ def signals(s: Stock, p):
         neg |= s.hasI & (s.fS <= -3)
     if p["bearVeto"]:
         neg |= s.diverg | s.shadow | s.blackvol
-    buy2 = pull & ~hot & ~neg
+    brk = (~np.isnan(s.ma[60]) & (c > s.ma[60]) & ~np.isnan(s.hi60) & (c > s.hi60)
+           & (s.vma5 > 0) & (s.v > s.vma5 * 1.5))
+    entry = {"pull": pull, "break": brk, "both": pull | brk}[p["entry"]]
+    buy2 = entry & ~hot & ~neg
+    if p["mktMA"] or p["rsN"]:
+        b = BENCH.get("s")
+        bi = {int(x): i for i, x in enumerate(b.d)}
+        k = np.array([bi.get(int(x), -1) for x in s.d])
+        valid = k >= 0
+        if p["mktMA"]:
+            bm = b.ma[p["mktMA"]] if p["mktMA"] in b.ma else sma(b.c, p["mktMA"])
+            okm = np.zeros(len(c), bool)
+            okm[valid] = b.c[k[valid]] > np.nan_to_num(bm[k[valid]], nan=np.inf)
+            buy2 &= okm
+        if p["rsN"]:
+            okr = np.zeros(len(c), bool)
+            br = b.ret[p["rsN"]]
+            okr[valid] = np.nan_to_num(s.ret[p["rsN"]][valid], nan=-9) > np.nan_to_num(br[k[valid]], nan=9)
+            buy2 &= okr
+    if p["align"]:
+        m5, m10, m20, m60 = (np.nan_to_num(s.ma[n], nan=0) for n in (5, 10, 20, 60))
+        buy2 &= (m5 > m10) & (m10 > m20) & (m20 > m60) & (m60 > 0)
+    if p["volK"]:
+        buy2 &= (s.vma5 > 0) & (s.v > s.vma5 * p["volK"])
+    if p["trustBuy"]:
+        buy2 &= s.hasI & (s.tS >= 2)
 
     lv = np.zeros(len(c), int)
     if p["lvl1"]:
@@ -320,8 +361,26 @@ def run(stocks, cal, p=None, capital=1_000_000, start=None, end=None, cost=COST)
                 atr_hit = bool(p["atrMult"]) and not np.isnan(s.atr[i]) and c < high - p["atrMult"] * s.atr[i]
                 if atr_hit:
                     lvl = 3
+                q["held"] = q.get("held", 0) + 1
+                if q.get("atr0") is None:
+                    q["atr0"] = s.atr[i] if not np.isnan(s.atr[i]) else 0
+                    q["px0"] = q["avg"]
+                extra = None
+                if p["initStop"] and q["atr0"] and c < q["px0"] - p["initStop"] * q["atr0"]:
+                    extra = f"跌破進場停損（{p['initStop']:g}×ATR）"
+                elif p["beAfter"] and high >= q["avg"] * (1 + p["beAfter"]) and c < q["avg"]:
+                    extra = "獲利回吐到成本，保本出場"
+                elif p["timeStop"] and q["held"] >= p["timeStop"] and c < q["avg"]:
+                    extra = f"持有 {p['timeStop']} 日仍虧損"
+                if extra and lvl < 3:
+                    lvl = 3
                 if lvl == 3:
-                    pend.append((code, "sell", q["sh"], 3, exit_reason(s, i, p, atr_hit)))
+                    pend.append((code, "sell", q["sh"], 3, extra or exit_reason(s, i, p, atr_hit)))
+                elif p["tpPct"] and p["tpAll"] and c >= q["avg"] * (1 + p["tpPct"]):
+                    pend.append((code, "sell", q["sh"], 3, f"停利 +{p['tpPct']:.0%} 全部賣出"))
+                elif p["tpPct"] and not q.get("tp") and c >= q["avg"] * (1 + p["tpPct"]) and q["sh"] >= 2:
+                    q["tp"] = True
+                    pend.append((code, "sell", q["sh"] // 2, q["stage"], f"停利 +{p['tpPct']:.0%} 先賣一半"))
                 elif lvl >= 1 and q["stage"] < lvl:
                     keep = {2: 1 / 3, 1: 2 / 3}[lvl]
                     n = q["sh"] - math.floor(q["peak"] * keep)
@@ -362,11 +421,14 @@ def exit_reason(s, i, p, atr_hit):
 
 
 STOCK_BY = {}
+BENCH = {}
 
 
-def register(stocks):
+def register(stocks, bench=None):
     STOCK_BY.clear()
     STOCK_BY.update({s.code: s for s in stocks})
+    if bench is not None:
+        BENCH["s"] = bench
 
 
 def metrics(R: Result, capital=1_000_000):
