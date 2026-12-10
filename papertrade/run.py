@@ -215,6 +215,9 @@ def live_b(cfg):
     orders, prevs = [], {}
     for c in cfg["codes"]:
         mkt, bars = cache[c]
+        if len(bars) < 40:
+            log(B, f"{c} 歷史資料不足（等 17:00 的 A 工作建立快取）")
+            continue
         q = D.quote(c, mkt or "tse")
         if not q or not q["price"] or q["d"] != today:
             log(B, f"{c} 無今日報價（休市？）")
@@ -224,7 +227,7 @@ def live_b(cfg):
         mins = max(0, min(270, nn.hour * 60 + nn.minute - 540))
         hist = [b for b in bars if b["d"] < today]
         o, why = S.decide(B, c, hist, q, inst, today - 1, mins, False, cfg)
-        log(B, f"{c} 13:20 價 {q['price']} {why}" + (" → 收盤成交" if o else ""))
+        log(B, f"{c} {q['t'][:5]} 價 {q['price']}（{q.get('src')}） {why}" + (" → 收盤成交" if o else ""))
         if o:
             orders.append((o, mkt))
         time.sleep(1)
@@ -232,7 +235,10 @@ def live_b(cfg):
         wait_until(13, 36)
         for o, mkt in orders:
             q = D.quote(o["code"], mkt or "tse")
-            px = q["price"] if q else None
+            if not q or q.get("src") != "mis" or q["t"] < "13:30":
+                wait_until(13, 50)  # mis 取不到時，等延遲報價也到收盤
+                q = D.quote(o["code"], mkt or "tse")
+            px = q["price"] if q and q["t"] >= "13:30" else None
             if not px:
                 log(B, f"{o['code']} 取不到收盤價，未成交")
                 continue
@@ -255,6 +261,9 @@ def live_c(cfg):
     cache, inst = cached(cfg)
     for c in cfg["codes"]:
         mkt, bars = cache[c]
+        if len(bars) < 40:
+            log(C, f"{c} 歷史資料不足（等 17:00 的 A 工作建立快取）")
+            continue
         q = D.quote(c, mkt or "tse")
         if not q or not q["price"] or q["d"] != today:
             log(C, f"{c} 無今日報價（休市？）")
@@ -268,7 +277,7 @@ def live_c(cfg):
         else:
             o, why = S.decide(C, c, hist, q, inst, today - 1, mins, False, cfg)
             px = q["price"]
-        msg = f"{c} {n:%H:%M} 價 {q['price']} {why}"
+        msg = f"{c} {n:%H:%M} 價 {q['price']}（{q.get('src')}） {why}"
         if o:
             t = S.fill(C, o, px, today, q["prev"], cfg, f"{n:%H:%M}")
             msg += f" → {o['side']} {'成交' if t['ok'] else '失敗：' + t['fail']} {t.get('qty', '')}@{t.get('fill', px)}"

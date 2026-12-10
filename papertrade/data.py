@@ -179,7 +179,35 @@ def update_inst(days, codes):
 
 # ---------- 即時報價（mis.twse.com.tw，同 widget）----------
 def quote(code, mkt):
-    j = http_json(f"https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch={mkt}_{code}.tw&json=1&delay=0&_={int(time.time() * 1000)}")
+    """先用 mis（即時，同 widget）；連續失敗才退回 Yahoo（約延遲 20 分鐘，q['src'] 會標示）。"""
+    for k in range(3):
+        try:
+            q = _quote_mis(code, mkt)
+            if q:
+                q["src"] = "mis"
+                return q
+        except Exception as e:  # noqa: BLE001
+            print(f"  mis {code} 失敗 {k + 1}/3: {e}")
+        time.sleep(5)
+    try:
+        return _quote_yahoo(code, mkt)
+    except Exception as e:  # noqa: BLE001
+        print(f"  yahoo {code} 失敗: {e}")
+        return None
+
+
+def _quote_yahoo(code, mkt):
+    sfx = "TW" if mkt == "tse" else "TWO"
+    j = http_json(f"https://query1.finance.yahoo.com/v8/finance/chart/{code}.{sfx}?interval=1m&range=1d", tries=2)
+    m = j["chart"]["result"][0]["meta"]
+    t = dt.datetime.fromtimestamp(m["regularMarketTime"], TPE)
+    return dict(name=code, price=m.get("regularMarketPrice"), prev=m.get("chartPreviousClose"),
+                o=None, h=m.get("regularMarketDayHigh"), l=m.get("regularMarketDayLow"),
+                v=(m.get("regularMarketVolume") or 0) / 1000, t=t.strftime("%H:%M:%S"), d=ymd(t.date()), src=f"yahoo（{t:%H:%M} 延遲報價）")
+
+
+def _quote_mis(code, mkt):
+    j = http_json(f"https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch={mkt}_{code}.tw&json=1&delay=0&_={int(time.time() * 1000)}", tries=1)
     arr = j.get("msgArray") or []
     if not arr:
         return None
