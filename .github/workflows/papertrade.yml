@@ -1,0 +1,63 @@
+# 紙上交易模擬（程式與紀錄在 papertrade branch；排程只能放在預設 branch，所以這個檔案在 main）
+# 時間皆為 UTC：台北 = UTC+8
+name: papertrade
+
+on:
+  schedule:
+    - cron: "30 1-4 * * 1-5"   # C：台北 09:30、10:30、11:30、12:30 盤中檢查
+    - cron: "45 4 * * 1-5"     # B：台北 12:45 啟動，等到 13:20 判斷、13:36 收盤價成交
+    - cron: "0 9 * * 1-5"      # A：台北 17:00 更新資料、A 成交與判斷、報表
+  workflow_dispatch:
+    inputs:
+      cmd:
+        description: "要執行的工作"
+        type: choice
+        options: [backtest, live-a, live-b, live-c, report]
+        default: backtest
+      months:
+        description: "回測抓幾個月資料"
+        default: "26"
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    concurrency:
+      group: papertrade-${{ github.event.schedule || inputs.cmd }}
+      cancel-in-progress: false
+    steps:
+      - name: Pick command
+        id: pick
+        run: |
+          case "${{ github.event.schedule }}" in
+            "30 1-4 * * 1-5") echo "cmd=live-c" >> "$GITHUB_OUTPUT" ;;
+            "45 4 * * 1-5")   echo "cmd=live-b" >> "$GITHUB_OUTPUT" ;;
+            "0 9 * * 1-5")    echo "cmd=live-a" >> "$GITHUB_OUTPUT" ;;
+            *)                echo "cmd=${{ inputs.cmd }}" >> "$GITHUB_OUTPUT" ;;
+          esac
+      - uses: actions/checkout@v4
+        with:
+          ref: papertrade
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run ${{ steps.pick.outputs.cmd }}
+        env:
+          TZ: Asia/Taipei
+        run: python -u papertrade/run.py ${{ steps.pick.outputs.cmd }} --months "${{ inputs.months || '26' }}"
+      - name: Commit results
+        if: always()
+        run: |
+          git config user.name "papertrade-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add papertrade
+          git diff --cached --quiet && exit 0
+          git commit -q -m "papertrade: ${{ steps.pick.outputs.cmd }} $(TZ=Asia/Taipei date '+%Y-%m-%d %H:%M')"
+          for i in 1 2 3 4 5; do
+            git pull -q --rebase origin papertrade && git push -q origin HEAD:papertrade && exit 0
+            sleep $((i * 5))
+          done
+          exit 1
