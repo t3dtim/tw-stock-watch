@@ -20,6 +20,15 @@ UNIVERSE = """
 """.split()
 
 
+# 擴充股票池：現行成分股 + 2016 年後曾在 0050 的公司（降低倖存者偏差）
+FORMER = """
+1102 1301 1326 1402 1476 1590 2002 2105 2207 2324 2354 2409 2474 2609 2615 2633 2801 2823 2888 3481
+4938 5871 5876 6415 8454 9904 9910 6919
+""".split()
+SETS = {"u50": UNIVERSE, "ext": UNIVERSE + FORMER}
+DIRS = {"u50": "universe", "ext": "universe_ext"}
+
+
 def weekdays(start, end):
     d = dt.date(start // 10000, start // 100 % 100, start % 100)
     e = dt.date(end // 10000, end // 100 % 100, end % 100)
@@ -83,12 +92,13 @@ def main():
     ap.add_argument("--chunks", type=int, required=True)
     ap.add_argument("--start", type=int, default=20211201)
     ap.add_argument("--end", type=int, default=D.ymd(D.now_tpe().date()))
+    ap.add_argument("--set", default="u50", choices=list(SETS))
     a = ap.parse_args()
     days = list(weekdays(a.start, a.end))
     n = len(days)
     mine = days[n * a.chunk // a.chunks: n * (a.chunk + 1) // a.chunks]
-    codes = set(UNIVERSE)
-    path = os.path.join(D.DATA, "universe", f"chunk_{a.chunk}.json")
+    codes = set(SETS[a.set])
+    path = os.path.join(D.DATA, DIRS[a.set], f"chunk_{a.chunk}.json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     res = json.load(open(path, encoding="utf-8")) if os.path.exists(path) else {"bars": {}, "inst": {}}
     t0 = time.time()
@@ -120,6 +130,8 @@ def main():
                 json.dump(res, f, separators=(",", ":"))
     with open(path, "w", encoding="utf-8") as f:
         json.dump(res, f, separators=(",", ":"))
+    if a.set == "ext":  # 保持 git 裡的檔案小：休市日不存
+        pass
     ok = sum(1 for v in res["bars"].values() if v)
     print(f"完成 chunk {a.chunk}: 交易日 {ok}，法人 {len(res['inst'])}，{time.time() - t0:.0f}s")
 
