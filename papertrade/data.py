@@ -110,10 +110,31 @@ def detect_market(code):
     raise RuntimeError(f"{code} 查不到上市或上櫃資料")
 
 
+def adjust_splits(bars):
+    """還原分割 / 減資：台股漲跌幅上限 10%，收盤跳動超過 11% 必是除權類事件（例：0050 2025/6 一拆四）。
+    以「前收 / 當日開盤」為比例（接近整數時取整數），調整事件前的價格與量。快取保留原始資料。"""
+    out = [dict(b) for b in bars]
+    for i in range(len(out) - 1, 0, -1):
+        pc, b = out[i - 1]["c"], out[i]
+        ref = b["o"] or b["c"]
+        if 0.88 <= pc / b["c"] <= 1.13:  # 收盤對收盤在漲跌幅內 → 不是除權事件
+            continue
+        r = pc / ref
+        if abs(r - round(r)) < 0.05 * r and round(r) >= 2:
+            r = float(round(r))
+        print(f"  還原事件 {b['d']}：比例 {r:.4f}")
+        for x in out[:i]:
+            for k in ("o", "h", "l", "c"):
+                if x[k]:
+                    x[k] = round(x[k] / r, 4)
+            x["v"] = x["v"] * r
+    return out
+
+
 def load_bars(code):
-    """回傳 (mkt, bars)；只讀快取。"""
+    """回傳 (mkt, bars)；只讀快取（已還原分割）。"""
     c = _load(f"bars_{code}.json", None)
-    return (c["mkt"], c["bars"]) if c else (None, [])
+    return (c["mkt"], adjust_splits(c["bars"])) if c else (None, [])
 
 
 def update_bars(code, months):
@@ -134,7 +155,7 @@ def update_bars(code, months):
         time.sleep(SLEEP)
     bars = [rows[k] for k in sorted(rows)]
     _save(f"bars_{code}.json", dict(mkt=mkt, bars=bars))
-    return mkt, bars
+    return mkt, adjust_splits(bars)
 
 
 # ---------- 法人（T86，僅上市）----------
