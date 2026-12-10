@@ -6,7 +6,7 @@ on:
   schedule:
     - cron: "30 1-4 * * 1-5"   # C：台北 09:30、10:30、11:30、12:30 盤中檢查
     - cron: "45 4 * * 1-5"     # B：台北 12:45 啟動，等到 13:20 判斷、13:36 收盤價成交
-    - cron: "0 9 * * 1-5"      # A：台北 17:00 更新資料、A 成交與判斷、報表
+    - cron: "7 9 * * 1-5"      # A：台北 17:07 更新資料、A 成交與判斷、報表
   workflow_dispatch:
     inputs:
       cmd:
@@ -35,7 +35,7 @@ jobs:
           case "${{ github.event.schedule }}" in
             "30 1-4 * * 1-5") echo "cmd=live-c" >> "$GITHUB_OUTPUT" ;;
             "45 4 * * 1-5")   echo "cmd=live-b" >> "$GITHUB_OUTPUT" ;;
-            "0 9 * * 1-5")    echo "cmd=live-a" >> "$GITHUB_OUTPUT" ;;
+            "7 9 * * 1-5")    echo "cmd=live-a" >> "$GITHUB_OUTPUT" ;;
             *)                echo "cmd=${{ inputs.cmd }}" >> "$GITHUB_OUTPUT" ;;
           esac
       - uses: actions/checkout@v4
