@@ -1,0 +1,58 @@
+# 下載規則最佳化用的股票池資料（手動執行）；多個 job 平行，各自用不同 IP 抓證交所
+name: papertrade-data
+
+on:
+  workflow_dispatch:
+    inputs:
+      chunks:
+        description: "分幾段平行下載"
+        default: "5"
+      start:
+        description: "起始日 yyyymmdd"
+        default: "20211201"
+      end:
+        description: "結束日 yyyymmdd"
+        default: "20261210"
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      idx: ${{ steps.m.outputs.idx }}
+    steps:
+      - id: m
+        run: echo "idx=$(python3 -c 'import json;print(json.dumps(list(range(${{ inputs.chunks }}))))')" >> "$GITHUB_OUTPUT"
+  fetch:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: ${{ fromJson(needs.plan.outputs.idx) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: papertrade
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Fetch chunk ${{ matrix.chunk }}
+        working-directory: papertrade
+        run: python -u fetch_universe.py --chunk ${{ matrix.chunk }} --chunks ${{ inputs.chunks }} --start ${{ inputs.start }} --end ${{ inputs.end }}
+      - name: Commit
+        if: always()
+        run: |
+          git config user.name "papertrade-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add papertrade/data/universe
+          git diff --cached --quiet && exit 0
+          git commit -q -m "papertrade-data: chunk ${{ matrix.chunk }}/${{ inputs.chunks }}"
+          for i in 1 2 3 4 5 6 7 8; do
+            git pull -q --rebase origin papertrade && git push -q origin HEAD:papertrade && exit 0
+            sleep $((i * 7))
+          done
+          exit 1
