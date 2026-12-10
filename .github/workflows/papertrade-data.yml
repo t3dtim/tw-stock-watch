@@ -13,6 +13,9 @@ on:
       end:
         description: "結束日 yyyymmdd"
         default: "20261210"
+      set:
+        description: "股票池（u50 = 現行成分股；ext = 加上曾經的成分股）"
+        default: "u50"
 
 permissions:
   contents: write
@@ -42,13 +45,13 @@ jobs:
           python-version: "3.12"
       - name: Fetch chunk ${{ matrix.chunk }}
         working-directory: papertrade
-        run: python -u fetch_universe.py --chunk ${{ matrix.chunk }} --chunks ${{ inputs.chunks }} --start ${{ inputs.start }} --end ${{ inputs.end }}
+        run: python -u fetch_universe.py --chunk ${{ matrix.chunk }} --chunks ${{ inputs.chunks }} --start ${{ inputs.start }} --end ${{ inputs.end }} --set ${{ inputs.set }}
       - name: Commit
         if: always()
         run: |
           git config user.name "papertrade-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add papertrade/data/universe
+          git add papertrade/data
           git diff --cached --quiet && exit 0
           git commit -q -m "papertrade-data: chunk ${{ matrix.chunk }}/${{ inputs.chunks }}"
           for i in 1 2 3 4 5 6 7 8; do
