@@ -366,7 +366,7 @@ def write_live_report(cfg):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["backtest", "live-a", "live-b", "live-c", "report"])
+    ap.add_argument("cmd", choices=["backtest", "live-a", "live-b", "live-c", "report", "probe"])
     ap.add_argument("--months", type=int, default=26)
     args = ap.parse_args()
     cfg = S.load_cfg()
@@ -378,6 +378,16 @@ def main():
         live_b(cfg)
     elif args.cmd == "live-c":
         live_c(cfg)
+    elif args.cmd == "probe":
+        for url in ["https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY?date=20261101&stockNo=3037&response=json",
+                    "https://www.twse.com.tw/rwd/zh/fund/T86?date=20261127&selectType=ALLBUT0999&response=json",
+                    "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=tse_3037.tw&json=1&delay=0"]:
+            t0 = time.time()
+            try:
+                j = D.http_json(url, tries=1)
+                print(f"OK {time.time() - t0:.1f}s stat={j.get('stat')} keys={list(j)[:5]} {url}")
+            except Exception as e:  # noqa: BLE001
+                print(f"FAIL {time.time() - t0:.1f}s {e}")
     else:
         write_live_report(cfg)
 
