@@ -12,7 +12,7 @@ on:
       cmd:
         description: "要執行的工作"
         type: choice
-        options: [backtest, live-a, live-b, live-c, report]
+        options: [backtest, live-a, live-b, live-c, report, probe]
         default: backtest
       months:
         description: "回測抓幾個月資料"
