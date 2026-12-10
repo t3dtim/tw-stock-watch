@@ -379,13 +379,27 @@ def main():
     elif args.cmd == "live-c":
         live_c(cfg)
     elif args.cmd == "probe":
-        for url in ["https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY?date=20261101&stockNo=3037&response=json",
-                    "https://www.twse.com.tw/rwd/zh/fund/T86?date=20261127&selectType=ALLBUT0999&response=json",
-                    "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=tse_3037.tw&json=1&delay=0"]:
+        import socket
+        for h in ["mis.twse.com.tw", "query1.finance.yahoo.com", "tw.stock.yahoo.com"]:
+            try:
+                print("DNS", h, socket.gethostbyname(h))
+            except Exception as e:  # noqa: BLE001
+                print("DNS FAIL", h, e)
+        for url in ["https://query1.finance.yahoo.com/v8/finance/chart/3037.TW?interval=1m&range=1d",
+                    "https://query1.finance.yahoo.com/v8/finance/chart/6446.TWO?interval=1m&range=1d",
+                    "https://query1.finance.yahoo.com/v8/finance/chart/6446.TW?interval=1m&range=1d",
+                    "https://tw.stock.yahoo.com/_td-stock/api/resource/StockServices.stockList?symbols=3037.TW&fields=price,regularMarketTime"]:
             t0 = time.time()
             try:
                 j = D.http_json(url, tries=1)
-                print(f"OK {time.time() - t0:.1f}s stat={j.get('stat')} keys={list(j)[:5]} {url}")
+                m = ((j.get("chart") or {}).get("result") or [{}])[0].get("meta") if isinstance(j, dict) else None
+                if m:
+                    lt = m.get("regularMarketTime")
+                    print(f"OK {url}\n   price={m.get('regularMarketPrice')} hi={m.get('regularMarketDayHigh')} lo={m.get('regularMarketDayLow')} "
+                          f"vol={m.get('regularMarketVolume')} prev={m.get('chartPreviousClose')} exch={m.get('exchangeName')} "
+                          f"mkt_time={dt.datetime.fromtimestamp(lt, D.TPE) if lt else None} now={D.now_tpe():%H:%M:%S}")
+                else:
+                    print(f"OK {url}\n   {str(j)[:400]}")
             except Exception as e:  # noqa: BLE001
                 print(f"FAIL {time.time() - t0:.1f}s {e}")
     else:
