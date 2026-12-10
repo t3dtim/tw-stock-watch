@@ -1,0 +1,10 @@
+{
+  "codes": ["3037", "6446", "6285"],
+  "benchmark": "0050",
+  "capital": 1000000,
+  "tranches": 3,
+  "fee_rate": 0.001425,
+  "fee_min": 20,
+  "tax_rate": 0.003,
+  "slippage": 0.001
+}
