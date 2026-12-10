@@ -170,7 +170,11 @@ def fetch_t86(d: int, codes):
         return None
     fields = j["fields"]
     fi = next((i for i, x in enumerate(fields) if "外陸資買賣超" in x), -1)
+    if fi < 0:  # 舊格式（約 2017 年底前）：「外資買賣超股數」
+        fi = next((i for i, x in enumerate(fields) if "外資" in x and "買賣超" in x and "自營" not in x), -1)
     ti = next((i for i, x in enumerate(fields) if "投信買賣超" in x), -1)
+    if fi < 0 or ti < 0:
+        print(f"  T86 {d} 欄位無法辨識：{fields}")
     if fi < 0 or ti < 0:
         return None
     m = {c: None for c in codes}
