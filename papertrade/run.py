@@ -380,28 +380,15 @@ def main():
         live_c(cfg)
     elif args.cmd == "probe":
         import socket
-        for h in ["mis.twse.com.tw", "query1.finance.yahoo.com", "tw.stock.yahoo.com"]:
-            try:
-                print("DNS", h, socket.gethostbyname(h))
-            except Exception as e:  # noqa: BLE001
-                print("DNS FAIL", h, e)
-        for url in ["https://query1.finance.yahoo.com/v8/finance/chart/3037.TW?interval=1m&range=1d",
-                    "https://query1.finance.yahoo.com/v8/finance/chart/6446.TWO?interval=1m&range=1d",
-                    "https://query1.finance.yahoo.com/v8/finance/chart/6446.TW?interval=1m&range=1d",
-                    "https://tw.stock.yahoo.com/_td-stock/api/resource/StockServices.stockList?symbols=3037.TW&fields=price,regularMarketTime"]:
+        for i in range(6):
             t0 = time.time()
             try:
-                j = D.http_json(url, tries=1)
-                m = ((j.get("chart") or {}).get("result") or [{}])[0].get("meta") if isinstance(j, dict) else None
-                if m:
-                    lt = m.get("regularMarketTime")
-                    print(f"OK {url}\n   price={m.get('regularMarketPrice')} hi={m.get('regularMarketDayHigh')} lo={m.get('regularMarketDayLow')} "
-                          f"vol={m.get('regularMarketVolume')} prev={m.get('chartPreviousClose')} exch={m.get('exchangeName')} "
-                          f"mkt_time={dt.datetime.fromtimestamp(lt, D.TPE) if lt else None} now={D.now_tpe():%H:%M:%S}")
-                else:
-                    print(f"OK {url}\n   {str(j)[:400]}")
+                ip = socket.gethostbyname("mis.twse.com.tw")
+                q = D.quote("3037", "tse")
+                print(f"MIS try{i} OK {time.time() - t0:.1f}s ip={ip} price={q and q['price']} t={q and q['t']} now={D.now_tpe():%H:%M:%S}")
             except Exception as e:  # noqa: BLE001
-                print(f"FAIL {time.time() - t0:.1f}s {e}")
+                print(f"MIS try{i} FAIL {time.time() - t0:.1f}s {e}")
+            time.sleep(10)
     else:
         write_live_report(cfg)
 
