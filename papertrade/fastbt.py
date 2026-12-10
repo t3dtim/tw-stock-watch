@@ -220,6 +220,8 @@ class Result:
     trades: list = field(default_factory=list)   # 每筆成交
     rounds: list = field(default_factory=list)   # 每次完整進出：dict(code, d0, d1, pnl, ret, days)
     expo: list = field(default_factory=list)
+    pending: list = field(default_factory=list)  # 最後一天收盤後的待成交單
+    pos: dict = field(default_factory=dict)       # 最後持倉
 
 
 def run(stocks, cal, p=None, capital=1_000_000, start=None, end=None, cost=COST):
@@ -229,14 +231,14 @@ def run(stocks, cal, p=None, capital=1_000_000, start=None, end=None, cost=COST)
     ix = {s.code: {int(d): i for i, d in enumerate(s.d)} for s in stocks}
     cash = float(capital)
     pos = {}   # code -> dict(sh, avg, basis, tr, stage, peak, high, since, hcost, d0, cost0)
-    pend = []  # (code, side, qty or None, stage)
+    pend = []  # (code, side, qty or None, stage, reason)
     last_trade = {}
     R = Result()
     days = [d for d in cal if (start is None or d >= start) and (end is None or d <= end)]
     per_stock_budget = capital / len(stocks)
     for di, d in enumerate(days):
         # 1) 開盤成交
-        for code, side, qty, stage in pend:
+        for code, side, qty, stage, why in pend:
             s = STOCK_BY[code]
             i = ix[code].get(d)
             if i is None or i == 0:
@@ -269,7 +271,7 @@ def run(stocks, cal, p=None, capital=1_000_000, start=None, end=None, cost=COST)
                 q["cost0"] += val + fee
                 q["tr"] += 1
                 q["peak"] = max(q["peak"], q["sh"])
-                R.trades.append((d, code, "buy", n, fp, fee, 0))
+                R.trades.append((d, code, "buy", n, fp, fee, 0, None, why))
             else:
                 q = pos.get(code)
                 if not q or px <= pc * 0.905:
@@ -286,7 +288,7 @@ def run(stocks, cal, p=None, capital=1_000_000, start=None, end=None, cost=COST)
                 q["stage"] = stage
                 q.setdefault("proceeds", 0.0)
                 q["proceeds"] += val - fee - tx
-                R.trades.append((d, code, "sell", n, fp, fee, tx))
+                R.trades.append((d, code, "sell", n, fp, fee, tx, round(val - fee - tx - part), why))
                 if q["sh"] == 0:
                     pnl = q["proceeds"] - q["cost0"]
                     R.rounds.append(dict(code=code, d0=q["d0"], d1=d, pnl=pnl, ret=pnl / q["cost0"]))
@@ -315,21 +317,22 @@ def run(stocks, cal, p=None, capital=1_000_000, start=None, end=None, cost=COST)
                     q["since"] = max(q["since"], int(s.d[i - 1]))
                 high = max(q["high"], c)
                 lvl = int(lv[i])
-                if p["atrMult"] and not np.isnan(s.atr[i]) and c < high - p["atrMult"] * s.atr[i]:
+                atr_hit = bool(p["atrMult"]) and not np.isnan(s.atr[i]) and c < high - p["atrMult"] * s.atr[i]
+                if atr_hit:
                     lvl = 3
                 if lvl == 3:
-                    pend.append((code, "sell", q["sh"], 3))
+                    pend.append((code, "sell", q["sh"], 3, exit_reason(s, i, p, atr_hit)))
                 elif lvl >= 1 and q["stage"] < lvl:
                     keep = {2: 1 / 3, 1: 2 / 3}[lvl]
                     n = q["sh"] - math.floor(q["peak"] * keep)
                     if n > 0:
-                        pend.append((code, "sell", n, lvl))
+                        pend.append((code, "sell", n, lvl, "先賣 1/3" if lvl == 1 else "再賣 1/3"))
                     else:
                         q["stage"] = lvl
                 elif lvl == 0 and q["stage"] == 0 and q["tr"] < p["tranches"] and buy2[i]:
-                    pend.append((code, "buy", None, 0))
+                    pend.append((code, "buy", None, 0, "加碼 1/3：拉回買點"))
             elif buy2[i]:
-                pend.append((code, "buy", None, 0))
+                pend.append((code, "buy", None, 0, "試單：拉回買點"))
         # 持股檔數上限（equity 模式）：新進場依成交值大到小，超過上限的捨棄
         if p["sizing"] == "equity":
             room = p["maxPos"] - len(pos)
@@ -342,7 +345,20 @@ def run(stocks, cal, p=None, capital=1_000_000, start=None, end=None, cost=COST)
         eq = cash + held
         R.equity.append((d, eq))
         R.expo.append(held / eq if eq else 0)
+    R.pending, R.pos = pend, pos
     return R
+
+
+def exit_reason(s, i, p, atr_hit):
+    c = s.c[i]
+    if atr_hit:
+        return f"跌破 ATR×{p['atrMult']:g} 停損"
+    m = s.ma.get(p["exitMA"]) if p["exitMA"] else None
+    if m is not None and not np.isnan(m[i]) and c < m[i]:
+        return f"跌破 MA{p['exitMA']}"
+    if p["rsiFail"] and not np.isnan(s.ma[20][i]) and s.r12[i] < p["rsiFail"] and c < s.ma[20][i]:
+        return "RSI12 轉弱且跌破月線"
+    return "法人同步賣超且跌破 MA10"
 
 
 STOCK_BY = {}

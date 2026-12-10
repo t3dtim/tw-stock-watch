@@ -26,6 +26,7 @@ DESC = {
     "A": "收盤後判斷，隔日開盤成交",
     "B": "13:20 判斷，收盤集合競價成交",
     "C": "盤中每小時檢查，即時成交",
+    "D": "新規則（54 檔股票池，收盤判斷、隔日開盤）",
 }
 
 
@@ -156,23 +157,26 @@ def live_a(cfg):
     prev_d = cal[-2]
 
     A = get_acct("A", cfg, today)
-    for o in A["pending"]:
+    keep = [o for o in A["pending"] if o.get("sig_d", 0) >= today]  # 同一天重跑：今天的單留到明天
+    for o in [o for o in A["pending"] if o.get("sig_d", 0) < today]:
         b, pc = idx[o["code"]].get(today), idx[o["code"]].get(prev_d)
         if b and b["o"]:
             t = S.fill(A, o, b["o"], today, pc["c"] if pc else None, cfg, "開盤")
             log(A, f"{o['code']} {o['side']} {'成交' if t['ok'] else '失敗：' + t['fail']} {t.get('qty', '')}@{t.get('fill', b['o'])}")
     A["pending"] = []
     for c in codes:
-        if today not in idx[c]:
+        if today not in idx[c] or any(o["code"] == c for o in keep):
             continue
         hist = [b for b in bars[c] if b["d"] <= today]
         o, why = S.decide(A, c, hist, bar_q(idx[c][today]), inst, today, 270, True, cfg)
         log(A, f"{c} {why}" + (f" → 明日開盤{'買' if o['side'] == 'buy' else '賣'}" if o else ""))
         if o:
             A["pending"].append(o)
+    A["pending"] += keep
     closes = {c: idx[c][today]["c"] for c in codes if today in idx[c]}
     S.mark(A, today, closes)
     S.save_account(A)
+    d_eq = live_d(cfg, today)
 
     # 三帳戶 + 0050 淨值（只有這個 job 寫 equity.json 和報表）
     eqp = os.path.join(HERE, "state", "equity.json")
@@ -185,11 +189,43 @@ def live_a(cfg):
     for k in ("B", "C"):
         a = S.load_account(k)
         row[k] = round(S.equity(a, closes)) if a else cfg["capital"]
+    if d_eq is not None:
+        row["D"] = d_eq
     row[bm] = round(E["bench"]["cash"] + E["bench"]["shares"] * idx[bm][today]["c"])
     E["rows"][str(today)] = row
     with open(eqp, "w", encoding="utf-8") as f:
         json.dump(E, f, ensure_ascii=False, indent=1)
     write_live_report(cfg)
+
+
+def live_d(cfg, today):
+    """D：用新規則在整個股票池上，從 start 日起完整重算（每天結果可重現、無未來資料）。回傳今日淨值。"""
+    import fastbt as F
+    import fetch_universe as U
+    import opt as O
+    try:
+        ok = U.update_live(today)
+    except Exception as e:  # noqa: BLE001
+        print(f"[D] 股票池資料更新失敗：{e}")
+        return None
+    if not ok:
+        print("[D] 今日無股票池資料")
+        return None
+    cal, stocks, _, _ = O.load_universe()
+    F.register(stocks)
+    g = {k: (tuple(v) if isinstance(v, list) else v) for k, v in cfg["D"]["rules"].items()}
+    R = F.run(stocks, cal, O.to_params(g), start=cfg["D"]["start"], capital=cfg["capital"])
+    a = dict(name="D", desc=DESC["D"], start_d=cfg["D"]["start"], capital=cfg["capital"], cash=None,
+             pos={c: dict(shares=q["sh"], avg=q["avg"], tranches=q["tr"], stage=q["stage"]) for c, q in R.pos.items()},
+             pending=[dict(code=c, side=sd, reason=why) for c, sd, _, _, why in R.pending],
+             trades=[dict(d=d, when="開盤", code=c, side=sd, qty=n, fill=fp, fee=fee, tax=tx, pnl=pnl, reason=why, ok=True)
+                     for d, c, sd, n, fp, fee, tx, pnl, why in R.trades],
+             equity=[[d, round(e)] for d, e in R.equity], last_day={}, log=[])
+    a["cash"] = round(R.equity[-1][1] - sum(q["sh"] * q["lastc"] for q in R.pos.values()))
+    S.save_account(a)
+    for c, sd, _, _, why in R.pending:
+        print(f"[D] 明日開盤{'買進' if sd == 'buy' else '賣出'} {c}：{why}")
+    return round(R.equity[-1][1])
 
 
 def wait_until(h, m):
@@ -358,7 +394,7 @@ def write_live_report(cfg):
     eqp = os.path.join(HERE, "state", "equity.json")
     E = json.load(open(eqp, encoding="utf-8")) if os.path.exists(eqp) else {"rows": {}}
     accts = {}
-    for k in ("A", "B", "C"):
+    for k in ("A", "B", "C", "D"):
         a = S.load_account(k)
         if a:
             accts[k] = a

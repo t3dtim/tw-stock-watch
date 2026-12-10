@@ -58,6 +58,25 @@ def fetch_mi(d, codes):
     return None
 
 
+def update_live(d):
+    """每日收盤後：把當天整個股票池的日 K 與法人寫進 chunk_live.json（live-a 呼叫）。回傳是否為交易日。"""
+    path = os.path.join(D.DATA, "universe", "chunk_live.json")
+    res = json.load(open(path, encoding="utf-8")) if os.path.exists(path) else {"bars": {}, "inst": {}}
+    codes = set(UNIVERSE)
+    m = fetch_mi(d, codes)
+    time.sleep(D.SLEEP)
+    if not m:
+        return False
+    res["bars"][str(d)] = m
+    t = D.fetch_t86(d, list(codes))
+    if t is not None:
+        res["inst"][str(d)] = {c: v for c, v in t.items() if v}
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(res, f, separators=(",", ":"))
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--chunk", type=int, required=True)
