@@ -88,8 +88,18 @@ export async function quote(code: string, mkt: string) {
   const prev = pos(m.y)
   let price = pos(m.z) || first(m.b) || first(m.a) // 成交價 → 最佳買價 → 最佳賣價
   if (price && prev && Math.abs(price / prev - 1) > 0.105) price = null // 超出漲跌幅 → 異常
+  let stale = false
+  if (!price && prev) { price = prev; stale = true } // 開盤前 / 暫停交易：沒有成交與委買賣 → 用昨收
   return { name: String(m.n || code), price, prev, o: pos(m.o), h: pos(m.h), l: pos(m.l),
-           v: num(m.v) || 0, t: String(m.t || ""), d: parseInt(m.d || String(ymd(tpeNow()))) }
+           v: num(m.v) || 0, t: stale ? "未開盤" : String(m.t || ""), d: parseInt(m.d || String(ymd(tpeNow()))), stale }
+}
+
+// 用昨收代替時，把它對到歷史資料的最後一根，避免多出一根假的「今天」
+function fixStale(q: any, bars: any[]) {
+  if (!q || !q.stale) return q
+  const last = bars[bars.length - 1]
+  if (last && Math.abs(last.c / q.price - 1) < 0.002) Object.assign(q, { d: last.d, o: last.o, h: last.h, l: last.l, v: last.v })
+  return q
 }
 
 async function detectMarket(code: string) {
@@ -471,14 +481,14 @@ export async function collect(list: any[], inWidget: boolean) {
       prog(`${CFG.mktCode} 大盤資料`)
       const mc = await loadStock(CFG.mktCode)
       let mq: any = null
-      try { mq = await quote(CFG.mktCode, mc.mkt) } catch (e) {}
+      try { mq = fixStale(await quote(CFG.mktCode, mc.mkt), mc.bars) } catch (e) {}
       mkt = marketInfo(mc.bars, mq)
     } catch (e) { console.log(`大盤資料失敗: ${e}`) }
   }
   for (const { s, cache } of loaded) {
     try {
       prog(`${s.code} 取得即時報價`)
-      const q = await quote(s.code, cache.mkt)
+      const q = fixStale(await quote(s.code, cache.mkt), cache.bars)
       if (!q || !q.price) { results.push({ code: s.code, err: "暫無報價" }); continue }
       const entryDate = s.cost ? entryDateOf(s.code, s.cost, s.date, cache.bars, q) : null
       const a = analyze(cache.bars, q, s.resist, s.stop, s.cost, { entryDate, mkt, inst: instSummary(inst, s.code) })
