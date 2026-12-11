@@ -89,7 +89,7 @@ https://raw.githubusercontent.com/t3dtim/tw-stock-watch/main/dist/TWStockWatch.s
 
 **回測結果**：勝率 42%、獲利因子 2.04、平均賺 +11.7% / 平均賠 −3.8%、10 年年化 +14.6%、最大回撤 −19.9%（同期 0050：+17.9% / −36.4%）。2023–2025 大多頭明顯落後 0050；空頭年抗跌（2018 −1.3%、2022 −7.2%）。過去績效不代表未來。
 
-門檻都在 `scripting/widget.tsx` 開頭的 `CFG`。`scriptable/` 與 `python/` 仍是舊版規則（分批賣出）。
+門檻都在 `scripting/widget.tsx` 開頭的 `CFG`。`scriptable/` 已同步為同一套規則；`python/` 仍是舊版規則（分批賣出）。
 
 ## 更新（開發者）
 
