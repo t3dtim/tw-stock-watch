@@ -13,7 +13,8 @@
   "slippage": 0.001,
   "D": {
     "start": 20261210,
-    "note": "opt.py 穩健第1（訓練期 2022/1~2025/6 選出，驗證期 2025/7~2026/12 檢驗）；股票池見 fetch_universe.UNIVERSE（不含 0050）",
+    "universe": "ext",
+    "note": "opt2.py「勝率≥30%」組（10 年、82 檔含曾經的 0050 成分股；訓練 2017–2022，驗證 2023–2026）。2026/12/11 由 5 年版改為此版。",
     "rules": {
       "exitMA": 60,
       "atrMult": 4.0,
@@ -22,21 +23,34 @@
       "lvl2": false,
       "instSell": false,
       "pull": [
-        40,
-        55
+        45,
+        65
       ],
       "nearMA": 0.03,
       "needGX": true,
       "rsiHot": 90,
       "extended": 0.08,
       "instVeto": true,
-      "bearVeto": true,
-      "trendMA": 60,
-      "tranches": 3,
+      "bearVeto": false,
+      "trendMA": 20,
+      "tranches": 1,
       "size": [
         0.2,
         5
-      ]
+      ],
+      "entry": "pull",
+      "mktMA": 60,
+      "rsN": 60,
+      "align": true,
+      "volK": 1.2,
+      "trustBuy": false,
+      "tp": [
+        0.25,
+        true
+      ],
+      "beAfter": 0.05,
+      "timeStop": 40,
+      "initStop": 1.5
     }
   }
 }

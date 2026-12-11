@@ -67,11 +67,11 @@ def fetch_mi(d, codes):
     return None
 
 
-def update_live(d):
+def update_live(d, set_="u50"):
     """每日收盤後：把當天整個股票池的日 K 與法人寫進 chunk_live.json（live-a 呼叫）。回傳是否為交易日。"""
-    path = os.path.join(D.DATA, "universe", "chunk_live.json")
+    path = os.path.join(D.DATA, DIRS[set_], "chunk_live.json")
     res = json.load(open(path, encoding="utf-8")) if os.path.exists(path) else {"bars": {}, "inst": {}}
-    codes = set(UNIVERSE)
+    codes = set(SETS[set_])
     m = fetch_mi(d, codes)
     time.sleep(D.SLEEP)
     if not m:

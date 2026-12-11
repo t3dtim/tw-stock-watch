@@ -26,7 +26,7 @@ DESC = {
     "A": "收盤後判斷，隔日開盤成交",
     "B": "13:20 判斷，收盤集合競價成交",
     "C": "盤中每小時檢查，即時成交",
-    "D": "新規則（54 檔股票池，收盤判斷、隔日開盤）",
+    "D": "10 年版新規則（82 檔股票池，收盤判斷、隔日開盤）",
 }
 
 
@@ -203,18 +203,21 @@ def live_d(cfg, today):
     import fastbt as F
     import fetch_universe as U
     import opt as O
+    import opt2 as P
+    set_ = cfg["D"].get("universe", "u50")
     try:
-        ok = U.update_live(today)
+        ok = U.update_live(today, set_)
     except Exception as e:  # noqa: BLE001
         print(f"[D] 股票池資料更新失敗：{e}")
         return None
     if not ok:
         print("[D] 今日無股票池資料")
         return None
-    cal, stocks, _, _ = O.load_universe()
-    F.register(stocks)
+    cal, stocks, bench, _ = O.load_universe(U.DIRS[set_])
+    F.register(stocks, bench)
     g = {k: (tuple(v) if isinstance(v, list) else v) for k, v in cfg["D"]["rules"].items()}
-    R = F.run(stocks, cal, O.to_params(g), start=cfg["D"]["start"], capital=cfg["capital"])
+    params = P.to_params(g) if "tp" in g else O.to_params(g)
+    R = F.run(stocks, cal, params, start=cfg["D"]["start"], capital=cfg["capital"])
     a = dict(name="D", desc=DESC["D"], start_d=cfg["D"]["start"], capital=cfg["capital"], cash=None,
              pos={c: dict(shares=q["sh"], avg=q["avg"], tranches=q["tr"], stage=q["stage"]) for c, q in R.pos.items()},
              pending=[dict(code=c, side=sd, reason=why) for c, sd, _, _, why in R.pending],
