@@ -245,6 +245,10 @@ def live_b(cfg):
         return
     today = D.ymd(n.date())
     B = get_acct("B", cfg, today)
+    if (n.hour, n.minute) < (12, 30):
+        log(B, f"{n:%H:%M} 啟動太早（應在 12:30～13:20 之間），略過，避免空等到逾時")
+        S.save_account(B)
+        return
     n = wait_until(13, 20)
     if (n.hour, n.minute) > (13, 27):
         log(B, f"排程 {n:%H:%M} 才啟動，來不及收盤集合競價，今日略過")
