@@ -32,14 +32,28 @@ export const CFG = {
   rsiCrossMin: 60,    // 死亡交叉需發生在此值以上
   rsiFail: 45,        // RSI12 跌破 + 跌破 MA20 → 轉強失敗
   volRatio: 1.3,      // 帶量倍數
-  months: 4,          // 第一次抓幾個月歷史日線
+  months: 5,          // 第一次抓幾個月歷史日線（MA60 / 60 日漲幅需要）
   notify: true,       // 新警示 / 建議改變時發通知
   liveSec: 15,        // App 內 LIVE 模式盤中更新間隔（秒）
   exitMA: 10,         // 移動停利線（短線 5、波段 20）
   nearResist: 0.03,   // 距壓力 3% 以內算接近壓力區
   atrLen: 14, atrMult: 2, // ATR 停損 = 持有後最高收盤 − 倍數 × ATR
   instDays: 5,        // 法人看最近幾個交易日
-  nearMA: 0.03, pullLo: 40, pullHi: 55, extended: 0.08, // 買進判斷
+  nearMA: 0.03, pullLo: 40, pullHi: 55, extended: 0.08, // （舊版參數，保留相容）
+
+  // ===== 回測版波段規則（82 檔 0050 成分股，2017–2026 日K）=====
+  mktCode: "0050", mktMA: 60, rsLen: 60,        // 大盤濾網、相對強度
+  band: 0.03,                                   // 拉回：距 MA10/MA20 ±3%
+  r12Lo: 45, r12Hi: 65,                         // RSI12 近 5 日低點區間
+  volBuy: 1.2,                                  // 量 > 前 5 日均量 ×1.2
+  r6Max: 90, extMA10: 0.08,                     // 排除：RSI6 ≥ 90、高於 MA10 超過 8%
+  entryAtr: 1.5,                                // 進場停損 = 進場價 − 1.5 × ATR(進場日)
+  takeProfit: 0.25,                             // 停利 +25%
+  beTrig: 0.05,                                 // 保本：曾漲 5% 後跌回成本
+  timeStop: 40,                                 // 時間停損：持有 40 個交易日仍低於成本
+  exitMA60: 60,                                 // 跌破 MA60 出場
+  chandAtr: 4,                                  // 吊燈停損 = 持有期間最高收盤 − 4 × ATR
+  warnNear: 0.03,                               // 距賣出線 / 停利 3% 內顯示「留意」
 }
 
 // ---------- 工具 ----------
@@ -134,18 +148,25 @@ async function loadStock(code: string) {
   throw new Error(`${code} 歷史資料不足（請先在 App 內執行一次）`)
 }
 
-// ---------- 持有最高價（ATR 吊燈停損用）----------
-function holdHigh(code: string, cost: number, hist: any[], q: any) {
+// ---------- 進場日（沒填時，以第一次看到這個成本的那天當作進場日）----------
+function entryDateOf(code: string, cost: number, explicit: number | null, hist: any[], q: any) {
+  if (explicit) return explicit
   const st: any = Storage.get("hold") || {}
-  const done = hist.filter(b => b.d < q.d), last = done[done.length - 1]
   let h = st[code]
-  if (!h || h.cost !== cost) h = { cost, high: Math.max(cost, last ? last.c : cost), since: last ? last.d : 0 }
-  for (const b of done) if (b.d > h.since && b.c > h.high) h.high = b.c
-  if (last) h.since = Math.max(h.since, last.d)
-  st[code] = h; Storage.set("hold", st)
-  const now = tpeNow()
-  const closed = q.d === ymd(now) && now.getHours() * 60 + now.getMinutes() >= 13 * 60 + 35
-  return closed ? Math.max(h.high, q.price) : h.high
+  if (!h || h.cost !== cost) {
+    const done = hist.filter(b => b.d < q.d), last = done[done.length - 1]
+    h = { cost, since: last ? last.d : q.d }
+    st[code] = h; Storage.set("hold", st)
+  }
+  return h.since
+}
+
+// 大盤（0050）資訊：收盤、MA60、60 日漲幅
+function marketInfo(hist: any[], q: any) {
+  const bars = q && q.price ? hist.filter(b => b.d < q.d).concat([{ d: q.d, c: q.price }]) : hist
+  const c = bars.map(b => b.c), L = c.length
+  const close = c[L - 1]
+  return { close, ma60: sma(c, CFG.mktMA), ret60: L > CFG.rsLen ? close / c[L - 1 - CFG.rsLen] - 1 : null }
 }
 
 // ---------- 法人買賣超（證交所 T86，僅上市）----------
@@ -264,72 +285,80 @@ export function analyze(hist: any[], q: any, resist: number | null, stop: number
   if (stop) bear.push(["danger", `跌破停損 ${stop}`, price < stop, `破停損${stop}`])
   const atr = atrCalc(bars.slice(0, -1), CFG.atrLen)
 
-  // ---- 賣出建議（有成本）----
+  const ma60 = sma(c, 60)
+
+  // ---- 賣出（有成本）：任一成立 → 隔日開盤全部賣出 ----
   let sell: any = null
   if (cost) {
-    const on = (i: number) => bear[i] && bear[i][2]
-    const exitMA = sma(c, CFG.exitMA)
-    const nearR = resist && price >= resist * (1 - CFG.nearResist)
-    const high = extra.high || null
-    const atrStop = ok(atr) && high ? high - CFG.atrMult * (atr as number) : null
-    const stopUsed = Math.max(stop || 0, atrStop || 0) || null
-    let upOnDay = false
-    if (I) { const k = bars.findIndex(b => b.d === I.d); upOnDay = k > 0 && bars[k].c > bars[k - 1].c }
+    const ed = extra.entryDate || bars[0].d
+    let ei = bars.findIndex(b => b.d >= ed); if (ei < 0) ei = L - 1
+    const atrEntry = atrCalc(bars.slice(0, ei + 1), CFG.atrLen)
+    const maxClose = Math.max(...c.slice(ei))
+    const held = L - 1 - ei
+    const entryStop = ok(atrEntry) ? cost - CFG.entryAtr * (atrEntry as number) : null
+    const chand = ok(atr) ? maxClose - CFG.chandAtr * (atr as number) : null
+    const beArmed = maxClose >= cost * (1 + CFG.beTrig)
+    const target = cost * (1 + CFG.takeProfit)
     const rules: [number, string, boolean][] = [
-      [3, `跌破停損 ${stop}`, !!stop && price < stop],
-      [3, `跌破 ATR 停損 ${f(atrStop, 0)}`, ok(atrStop) && price < (atrStop as number)],
-      [3, `跌破 MA${CFG.exitMA}（移動停利）`, ok(exitMA) && price < (exitMA as number)],
-      [3, "RSI12 轉弱且跌破月線", on(4)],
-      [2, "RSI6 死亡交叉", on(2)],
-      [2, "頂背離", on(1)],
-      [1, "RSI6 高檔回落", on(0)],
-      [1, "長上影 / 爆量收黑", on(3)],
-      [1, `接近壓力 ${resist} 且 RSI6 ≥ ${CFG.rsiHot}`, !!nearR && ok(R6) && R6 >= CFG.rsiHot],
+      [3, `進場停損 ${f(entryStop, 0)}（進場價 − ${CFG.entryAtr}×ATR）`, ok(entryStop) && price < (entryStop as number)],
+      [3, `RSI12 < ${CFG.rsiFail} 且跌破月線`, ok(R12) && ok(ma20) && R12 < CFG.rsiFail && price < (ma20 as number)],
+      [3, `停利 ${f(target, 0)}（+${CFG.takeProfit * 100}%）`, price >= target],
+      [3, `保本：曾漲 ${CFG.beTrig * 100}% 後跌回成本${beArmed ? "（已啟動）" : ""}`, beArmed && price < cost],
+      [3, `時間停損：持有 ${held}/${CFG.timeStop} 日仍低於成本`, held >= CFG.timeStop && price < cost],
+      [3, `跌破季線 MA60 ${f(ma60, 0)}`, ok(ma60) && price < (ma60 as number)],
+      [3, `吊燈停損 ${f(chand, 0)}（最高收盤 − ${CFG.chandAtr}×ATR）`, ok(chand) && price < (chand as number)],
     ]
-    if (I) rules.push(
-      [3, "外資、投信同步連賣且跌破 MA10", I.fS <= -2 && I.tS <= -2 && ok(ma10) && price < (ma10 as number)],
-      [2, "外資連 3 日以上賣超", I.fS <= -3],
-      [1, "股價上漲但外資賣超", I.f < 0 && upOnDay],
-    )
-    const lvl = Math.max(0, ...rules.filter(r => r[2]).map(r => r[0]))
-    sell = { lvl, label: ["續抱", "先賣 1/3", "再賣 1/3", "出清"][lvl], reasons: rules.filter(r => r[2] && r[0] === lvl).map(r => r[1]), rules,
-             pnl: (price / cost - 1) * 100, toStop: stopUsed ? (stopUsed / price - 1) * 100 : null, exitMA, cost,
-             stopUsed, atrStop, atr, high, fixedStop: stop, stopIsAtr: !!atrStop && atrStop >= (stop || 0) }
+    if (stop) rules.push([3, `跌破自訂停損 ${stop}`, price < stop])
+    const lines = [entryStop, chand, ma60, beArmed ? cost : null, stop].filter(ok) as number[]
+    const stopUsed = lines.length ? Math.max(...lines) : null
+    let lvl = rules.some(r => r[2]) ? 3 : 0
+    let reasons = rules.filter(r => r[2]).map(r => r[1])
+    if (!lvl && stopUsed && price <= stopUsed * (1 + CFG.warnNear)) { lvl = 1; reasons = [`接近賣出線 ${f(stopUsed, 0)}`] }
+    else if (!lvl && price >= target * (1 - CFG.warnNear)) { lvl = 1; reasons = [`接近停利 ${f(target, 0)}`] }
+    sell = { lvl, label: ["續抱", "留意", "", "全部賣出"][lvl], reasons, rules,
+             pnl: (price / cost - 1) * 100, toStop: stopUsed ? (stopUsed / price - 1) * 100 : null, cost,
+             stopUsed, stopIsAtr: false, held, target, maxClose, atrEntry, atr, entryStop, chand, ma60, entryDate: ed, fixedStop: stop }
   }
 
-  // ---- 買進建議（沒成本）----
+  // ---- 買進（沒成本）：全部成立 → 隔日開盤買進 ----
   let buy: any = null
   if (!cost) {
-    const above20 = ok(ma20) && price >= (ma20 as number) * (1 - CFG.nearMA)
-    const trendUp = above20 && ok(ma20p) && (ma20 as number) >= (ma20p as number)
-    const near = (m: number | null) => ok(m) && Math.abs(price / (m as number) - 1) <= CFG.nearMA
+    const M = extra.mkt
+    const ret60 = L > CFG.rsLen ? price / c[L - 1 - CFG.rsLen] - 1 : null
+    const mktOk = !!M && ok(M.ma60) && M.close > M.ma60
+    const rsOk = !!M && ok(ret60) && ok(M.ret60) && (ret60 as number) > M.ret60
+    const align = [ma5, ma10, ma20, ma60].every(ok) && (ma5 as number) > (ma10 as number) && (ma10 as number) > (ma20 as number) && (ma20 as number) > (ma60 as number)
+    const trend = ok(ma20) && ok(ma20p) && price >= (ma20 as number) * 0.97 && (ma20 as number) >= (ma20p as number)
+    const near = (m: number | null) => ok(m) && Math.abs(price / (m as number) - 1) <= CFG.band
+    const pull = near(ma10) || near(ma20)
     const r12recent = r12.slice(Math.max(0, L - 6), L - 1).filter(ok) as number[]
     const r12min = r12recent.length ? Math.min(...r12recent) : null
+    const rsiOk = ok(r12min) && (r12min as number) >= CFG.r12Lo && (r12min as number) <= CFG.r12Hi && ok(R12p) && R12 > R12p
     const gx = ok(R6) && ok(R12) && R6 > R12 && [1, 2, 3].some(k => ok(r6[L - 1 - k]) && ok(r12[L - 1 - k]) && (r6[L - 1 - k] as number) <= (r12[L - 1 - k] as number))
-    const hot = (ok(R6) && R6 >= CFG.rsiHot) || (ok(ma10) && price / (ma10 as number) - 1 > CFG.extended)
-    const pullback = trendUp && (near(ma10) || near(ma20)) && ok(r12min) && (r12min as number) >= CFG.pullLo && (r12min as number) <= CFG.pullHi && ok(R12p) && R12 > R12p && gx
-    const breakout = above20 && !!resist && price > resist && ok(estVol) && !!vma5 && (estVol as number) > vma5 * CFG.volRatio
-    const instSell = !!I && I.fS <= -3, instBuy = !!I && I.fS >= 2
-    const neg = instSell || bear[1][2] || bear[3][2]
-    const rules: [string, boolean, string][] = [
-      [`趨勢向上（月線不下彎，股價不低於月線 ${CFG.nearMA * 100}% 以上）`, trendUp, "need"],
-      [`拉回到 MA10/MA20 附近（${CFG.nearMA * 100}% 內）`, near(ma10) || near(ma20), "setup"],
-      [`RSI12 回檔到 ${CFG.pullLo}～${CFG.pullHi} 後轉上`, ok(r12min) && (r12min as number) >= CFG.pullLo && (r12min as number) <= CFG.pullHi && ok(R12p) && R12 > R12p, "setup"],
-      ["RSI6 黃金交叉 RSI12（近 3 日）", gx, "setup"],
-      [resist ? `帶量突破壓力 ${resist}` : "帶量突破壓力（未設定壓力價）", breakout, "setup"],
-      [`未過熱（RSI6 < ${CFG.rsiHot}、離 MA10 < ${CFG.extended * 100}%）`, !hot, "need"],
-      ["外資連 2 日以上買超", instBuy, "ok"],
-      ["外資連 3 日以上賣超", instSell, "bad"],
-      ["頂背離 / 長上影 / 爆量收黑", bear[1][2] || bear[3][2], "bad"],
+    const volOk = ok(estVol) && !!vma5 && (estVol as number) > vma5 * CFG.volBuy
+    const instSell = !!I && I.fS <= -3
+    const excl = instSell || (ok(R6) && R6 >= CFG.r6Max) || (ok(ma10) && price > (ma10 as number) * (1 + CFG.extMA10))
+    // [說明, 成立, 類別, 短名]
+    const rules: [string, boolean, string, string][] = [
+      [`大盤：0050 在季線 MA60 之上`, mktOk, "need", "大盤弱"],
+      [`相對強度：60 日漲幅勝過 0050`, rsOk, "need", "弱於大盤"],
+      ["均線多頭排列 MA5 > MA10 > MA20 > MA60", align, "need", "未多頭排列"],
+      ["趨勢：收盤 ≥ 月線×0.97 且月線不下彎", trend, "need", "月線轉弱"],
+      [`拉回：距 MA10 或 MA20 ±${CFG.band * 100}% 內`, pull, "setup", "未拉回"],
+      [`RSI12 近 5 日低點 ${CFG.r12Lo}～${CFG.r12Hi}，且今日轉上`, rsiOk, "setup", "RSI12 未轉上"],
+      ["RSI6 黃金交叉 RSI12（近 1～3 日）", gx, "setup", "未黃金交叉"],
+      [`量 > 前 5 日均量 ×${CFG.volBuy}`, volOk, "setup", "量不足"],
+      [`排除：外資連 3 賣 / RSI6 ≥ ${CFG.r6Max} / 高於 MA10 超過 ${CFG.extMA10 * 100}%`, excl, "bad", "排除條件"],
     ]
-    let lvl: number, reasons: string[]
-    if (!above20) { lvl = 0; reasons = ["股價跌破月線"] }
-    else if (!trendUp && !breakout) { lvl = 0; reasons = ["月線仍下彎"] }
-    else if ((pullback || breakout) && !hot && !neg) { lvl = 2; reasons = [pullback ? "拉回買點" : "帶量突破"] }
-    else { lvl = 1; reasons = hot ? ["過熱，等拉回"] : neg ? rules.filter(r => r[2] === "bad" && r[1]).map(r => r[0]) : ["等拉回或突破"] }
-    if (instBuy) reasons.push(`外資${streakTxt(I.fS)}`)
-    const stopSug = ok(atr) ? price - CFG.atrMult * (atr as number) : null
-    buy = { lvl, label: ["觀望", "留意", "可試單 1/3"][lvl], reasons, rules, atr, stopSug, stopPct: stopSug ? (stopSug / price - 1) * 100 : null }
+    const needAll = mktOk && rsOk && align && trend
+    const setupAll = pull && rsiOk && gx && volOk
+    const lvl = needAll && setupAll && !excl ? 2 : needAll ? 1 : 0
+    const reasons = lvl === 2 ? ["全部成立，隔日開盤買進"]
+      : lvl === 1 ? (excl ? ["排除條件成立"] : rules.filter(r => r[2] === "setup" && !r[1]).map(r => r[3]))
+      : rules.filter(r => r[2] === "need" && !r[1]).map(r => r[3])
+    const stopSug = ok(atr) ? price - CFG.entryAtr * (atr as number) : null
+    buy = { lvl, label: ["觀望", "留意", "可買進"][lvl], reasons, rules, atr, stopSug, stopPct: stopSug ? (stopSug / price - 1) * 100 : null,
+            ret60, mktRet60: M ? M.ret60 : null }
   }
 
   return { name: q.name, price, prev: q.prev, t: q.t, d: q.d, ma5, ma10, ma20, ma20Up: (ma20 || 0) >= (ma20p || 0),
@@ -399,12 +428,24 @@ async function maybeNotify(code: string, a: any) {
 }
 
 // ---------- 主流程 ----------
+// 進場日：20261203 或 1203（省略年份時取今天以前最近的那天）
+function parseDate(s: any): number | null {
+  const t = String(s || "").replace(/\D/g, "")
+  if (t.length === 8) return parseInt(t)
+  if (t.length === 4) {
+    const now = tpeNow(); let d = now.getFullYear() * 10000 + parseInt(t)
+    if (d > ymd(now)) d -= 10000
+    return d
+  }
+  return null
+}
+
 export function parseParam(s: any) {
   const norm = String(s || Storage.get("param") || DEFAULT_PARAM)
     .replace(/：/g, ":").replace(/[，、;；]/g, ",").replace(/\s+/g, "")
   return norm.split(",").filter(Boolean).map(x => {
-    const [code, r, st, cost] = x.split(":")
-    return { code: code.trim(), resist: num(r), stop: num(st), cost: num(cost) }
+    const [code, r, st, cost, dt] = x.split(":")
+    return { code: code.trim(), resist: num(r), stop: num(st), cost: num(cost), date: parseDate(dt) }
   })
 }
 
@@ -423,13 +464,24 @@ export async function collect(list: any[], inWidget: boolean) {
     if (wd >= 1 && wd <= 5 && now.getHours() >= 15 && !days.includes(td)) days.unshift(td)
     try { inst = await loadInst(tse.map(x => x.s.code), days, inWidget ? 1 : CFG.instDays + 1) } catch (e) {}
   }
+  // 大盤（0050）：買進判斷用
+  let mkt: any = null
+  if (list.some(s => !s.cost)) {
+    try {
+      prog(`${CFG.mktCode} 大盤資料`)
+      const mc = await loadStock(CFG.mktCode)
+      let mq: any = null
+      try { mq = await quote(CFG.mktCode, mc.mkt) } catch (e) {}
+      mkt = marketInfo(mc.bars, mq)
+    } catch (e) { console.log(`大盤資料失敗: ${e}`) }
+  }
   for (const { s, cache } of loaded) {
     try {
       prog(`${s.code} 取得即時報價`)
       const q = await quote(s.code, cache.mkt)
       if (!q || !q.price) { results.push({ code: s.code, err: "暫無報價" }); continue }
-      const high = s.cost ? holdHigh(s.code, s.cost, cache.bars, q) : null
-      const a = analyze(cache.bars, q, s.resist, s.stop, s.cost, { high, inst: instSummary(inst, s.code) })
+      const entryDate = s.cost ? entryDateOf(s.code, s.cost, s.date, cache.bars, q) : null
+      const a = analyze(cache.bars, q, s.resist, s.stop, s.cost, { entryDate, mkt, inst: instSummary(inst, s.code) })
       results.push({ code: s.code, a })
       await maybeNotify(s.code, a)
     } catch (e: any) {
@@ -490,6 +542,7 @@ function Detail({ r, family }: { r: any, family: string }) {
   const bearOn = a.bear.filter((b: any) => b[2]).map((b: any) => b[3])
   const bullOn = a.bull.filter((b: any) => b[1]).map((b: any) => b[2])
   const foot = s && s.lvl > 0 ? [s.reasons.join("・"), advCol]
+    : s ? [`持有 ${s.held} 日・停利 ${f(s.target, 0)}${s.rules[3][1].includes("已啟動") ? "・保本已啟動" : ""}`, COL.mut]
     : B ? [B.reasons.join("・"), advCol]
     : bearOn.length ? ["注意 " + bearOn.join("・"), COL.warn]
     : [bullOn.length ? bullOn.join("・") : "無成立條件", bullOn.length ? COL.bull : COL.mut]
@@ -521,13 +574,16 @@ function Detail({ r, family }: { r: any, family: string }) {
       <Tile label="月線 MA20" value={`${f(a.ma20, 0)}${a.ma20Up ? "↗" : "↘"}`} color={a.price > (a.ma20 || 0) ? COL.ink : COL.dn} />
       <Spacer />
       {s && s.stopUsed
-        ? <Tile label={`${s.stopIsAtr ? "ATR停損" : "停損"} ${pct(s.toStop)}`} value={f(s.stopUsed, 0)} color={COL.mut} />
+        ? <Tile label={`賣出線 ${pct(s.toStop)}`} value={f(s.stopUsed, 0)} color={COL.mut} />
+        : B ? <Tile label="買進條件" value={`${buyCount(B)}/8`} color={advCol} />
         : <Tile label="多方條件" value={`${a.bullScore}/${a.bull.length}`} color={COL[cls]} />}
     </HStack>
     {family === "systemLarge" ? <LargeExtra a={a} /> : null}
     <Footer left={foot[0]} leftColor={foot[1]} />
   </VStack>
 }
+
+const buyCount = (B: any) => B.rules.filter((r: any) => r[2] !== "bad" && r[1]).length
 
 // 大尺寸單檔：條件清單 + 法人
 function LargeExtra({ a }: { a: any }) {
@@ -538,11 +594,19 @@ function LargeExtra({ a }: { a: any }) {
     lines = on.map((r: any) => [`${icon[r[0]]} ${r[1]}`, sellColor(r[0]), true])
       .concat(off.slice(0, Math.max(0, 5 - on.length)).map((r: any) => [`・${r[1]}`, COL.mut, false]))
   } else if (a.buy) {
-    lines = a.buy.rules.slice(0, 5).map((r: any) => [`${r[1] ? (r[2] === "bad" ? "⛔" : r[2] === "ok" ? "🔵" : "✅") : "・"} ${r[0]}`, r[1] ? (r[2] === "bad" ? COL.warn : COL.ink) : COL.mut, r[1]])
+    // 先列未成立的必要/買點條件，再列已成立的；排除條件成立時放最前面
+    const rs = a.buy.rules as any[]
+    const bad = rs.filter(r => r[2] === "bad" && r[1])
+    const miss = rs.filter(r => r[2] !== "bad" && !r[1])
+    const hit = rs.filter(r => r[2] !== "bad" && r[1])
+    lines = bad.map(r => [`⛔ ${r[0]}`, COL.warn, true] as [string, string, boolean])
+      .concat(miss.map(r => [`・${r[0]}`, COL.mut, false] as [string, string, boolean]))
+      .concat(hit.map(r => [`✅ ${r[0]}`, COL.ink, true] as [string, string, boolean]))
+      .slice(0, 6)
   }
   return <VStack alignment="leading" spacing={6}>
     <VStack alignment="leading" spacing={3} padding={8} background={<RoundedRectangle cornerRadius={10} fill={CARD} />}>
-      <HStack><T s={a.sell ? "賣出條件" : "買進條件"} size={10} color={COL.mut} bold /><Spacer /></HStack>
+      <HStack><T s={a.sell ? `賣出條件（任一成立即全部賣出）・持有 ${a.sell.held} 日` : `買進條件 ${buyCount(a.buy)}/8（全部成立才買）`} size={10} color={COL.mut} bold /><Spacer /></HStack>
       {lines.map(([s, c, b]) => <T s={s} size={10} color={c} bold={b} />)}
     </VStack>
     {a.inst ? <VStack alignment="leading" spacing={2} padding={8} background={<RoundedRectangle cornerRadius={10} fill={CARD} />}>
