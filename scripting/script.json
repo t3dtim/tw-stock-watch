@@ -2,7 +2,7 @@
   "name": "台股監測",
   "icon": "chart.line.uptrend.xyaxis",
   "color": "rgba(47, 208, 138, 1)",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "remoteResource": {
     "url": "https://github.com/t3dtim/tw-stock-watch/tree/main/scripting",
     "autoUpdateInterval": 3600

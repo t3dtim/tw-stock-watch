@@ -89,7 +89,11 @@ export async function quote(code: string, mkt: string) {
   let price = pos(m.z) || first(m.b) || first(m.a) // 成交價 → 最佳買價 → 最佳賣價
   if (price && prev && Math.abs(price / prev - 1) > 0.105) price = null // 超出漲跌幅 → 異常
   let stale = false
-  if (!price && prev) { price = prev; stale = true } // 開盤前 / 暫停交易：沒有成交與委買賣 → 用昨收
+  // 當天 09:00 前（含 08:30～09:00 試撮）的價格都不是真正成交 → 一律用昨收
+  const nowT = tpeNow(), today = ymd(nowT)
+  const mDate = parseInt(m.d || "0")
+  if (mDate === today && nowT.getHours() * 60 + nowT.getMinutes() < 9 * 60 && prev) { price = prev; stale = true }
+  if (!price && prev) { price = prev; stale = true } // 沒有成交與委買賣（開盤前 / 暫停交易）→ 用昨收
   return { name: String(m.n || code), price, prev, o: pos(m.o), h: pos(m.h), l: pos(m.l),
            v: num(m.v) || 0, t: stale ? "未開盤" : String(m.t || ""), d: parseInt(m.d || String(ymd(tpeNow()))), stale }
 }
