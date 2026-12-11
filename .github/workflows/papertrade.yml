@@ -3,10 +3,10 @@
 name: papertrade
 
 on:
-  schedule:
-    - cron: "30 1-4 * * 1-5"   # C：台北 09:30、10:30、11:30、12:30 盤中檢查
-    - cron: "45 4 * * 1-5"     # B：台北 12:45 啟動，等到 13:20 判斷、13:36 收盤價成交
-    - cron: "7 9 * * 1-5"      # A：台北 17:07 更新資料、A 成交與判斷、報表
+  # 排程改由 cron-job.org 以 API 觸發（GitHub 內建 schedule 延遲 / 漏跑太嚴重）：
+  #   C live-c：台北 09:30、10:30、11:30、12:30（週一～五）
+  #   B live-b：台北 13:10（程式會等到 13:20 判斷、13:36 收盤價成交）
+  #   A live-a（含 D）：台北 17:10
   workflow_dispatch:
     inputs:
       cmd:
