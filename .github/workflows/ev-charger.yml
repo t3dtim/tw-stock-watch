@@ -1,0 +1,42 @@
+# 台南民生路停車場充電站：早上空樁監看（腳本：ev/watch.py）
+# 一次執行會從台北 07:00 監看到 12:00，每 3 分鐘讀一次 TDX，空樁數有變化才推播。
+# GitHub 的 schedule 常延遲或漏跑，所以排了幾個時間當備援；
+# 第一個跑起來後，後面的會排隊，等它 12:00 結束後才啟動並立刻結束。
+# 時間皆為 UTC：台北 = UTC+8（22:47 UTC = 台北 06:47）
+name: ev-charger
+
+on:
+  schedule:
+    - cron: "47 22 * * *"
+    - cron: "17 23 * * *"
+    - cron: "47 23 * * *"
+    - cron: "17 1 * * *"
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "只讀一次並送測試通知"
+        type: boolean
+        default: true
+
+concurrency:
+  group: ev-charger
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - name: Watch
+        env:
+          TDX_CLIENT_ID: ${{ secrets.TDX_CLIENT_ID }}
+          TDX_CLIENT_SECRET: ${{ secrets.TDX_CLIENT_SECRET }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          EV_START: "7"
+          EV_END: "12"
+          EV_INTERVAL: "180"
+        run: python3 -u ev/watch.py ${{ inputs.test && '--test' || '' }}
